@@ -1,0 +1,557 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Tiny Code File Maker — Offline + GitHub/Web-App Export (MIME-Aware v5)</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    :root{
+      --bg:#f9fafb; --ink:#111827; --muted:#6b7280;
+      --primary:#2563eb; --primary-ink:#fff;
+      --secondary:#e0e7ff; --secondary-ink:#1e3a8a;
+      --danger:#dc2626; --danger-ink:#fff;
+      --card:#ffffff; --border:#e5e7eb; --shadow:0 1px 2px rgba(0,0,0,.06);
+    }
+    *{box-sizing:border-box}
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background:var(--bg); margin:2rem; color:var(--ink); }
+    h1 { margin-bottom:1rem; }
+    .toolbar { display:flex; flex-wrap:wrap; gap:.5rem; align-items:center; margin-bottom:1rem; }
+    button { padding:8px 14px; border:none; border-radius:8px; cursor:pointer; font-weight:600; }
+    .primary { background:var(--primary); color:var(--primary-ink); }
+    .secondary { background:var(--secondary); color:var(--secondary-ink); }
+    .danger { background:var(--danger); color:var(--danger-ink); }
+    .ghost { background:transparent; color:var(--muted); border:1px dashed var(--border); }
+    .file-block { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:1rem; margin-bottom:1rem; box-shadow:var(--shadow); }
+    .row { display:flex; gap:.5rem; align-items:center; flex-wrap:wrap; }
+    input[type="text"], select { padding:8px 10px; border:1px solid #d1d5db; border-radius:8px; }
+    input[type="text"] { width:260px; }
+    select { max-width: 220px; }
+    textarea { width:100%; margin-top:8px; padding:10px; border:1px solid #d1d5db; border-radius:8px; font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; font-size:13px; }
+    .hint { color:var(--muted); font-size:.9rem; margin:.25rem 0 .75rem; }
+    .visually-hidden{ position:absolute !important; height:1px; width:1px; overflow:hidden; clip:rect(1px, 1px, 1px, 1px); white-space:nowrap; }
+    .toast{position:fixed;bottom:14px;left:14px;background:#111827;color:#fff;padding:10px 12px;border-radius:10px;box-shadow:var(--shadow);font-size:14px;opacity:.95}
+    .toggle{display:flex;align-items:center;gap:.25rem;color:var(--muted);font-size:.9rem;margin-left:.25rem}
+  </style>
+</head>
+<body>
+  <h1>Tiny Code File Maker (Offline + GitHub/Web-App Export — MIME-Aware)</h1>
+
+  <div class="toolbar" role="group" aria-label="Actions">
+    <button class="primary" id="add-file-btn">➕ Add File</button>
+    <button class="secondary" id="upload-file-btn">📤 Upload Files</button>
+    <input id="file-input" class="visually-hidden" type="file" multiple aria-label="Choose files to upload" />
+    <button class="ghost" id="clear-all-btn" title="Remove all files">🧹 Clear All</button>
+    <button class="secondary" id="download-zip-btn">📦 Download All as ZIP</button>
+    <button class="secondary" id="export-github-btn" title="Create a repository-ready ZIP">🐙 Export GitHub ZIP</button>
+    <button class="secondary" id="export-webapp-btn" title="Export as /public + /src web app">🌐 Export Web App ZIP</button>
+  </div>
+  <p class="hint">Use <kbd>Single-file HTML</kbd> to export one block. Toggle <strong>Render HTML</strong> to output a live page instead of a code preview.</p>
+
+  <div id="files" aria-live="polite"></div>
+
+  <script>
+    // ---------- Minimal utilities (no external libs) ----------
+    function saveAs(blob, filename){
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename || 'download';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+    }
+
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    function toBytes(str){ return encoder.encode(str); }
+
+    // --- MIME detection by extension (expanded) ---
+    function extFromName(name){
+      const m = (name || '').toLowerCase().match(/\.([a-z0-9]+)$/);
+      return m ? m[1] : '';
+    }
+    function mimeFromExt(filename){
+      const ext = extFromName(filename);
+      const map = {
+        "html":"text/html;charset=utf-8","htm":"text/html;charset=utf-8",
+        "css":"text/css;charset=utf-8",
+        "js":"application/javascript;charset=utf-8","mjs":"application/javascript;charset=utf-8","cjs":"application/javascript;charset=utf-8",
+        "ts":"text/typescript;charset=utf-8","tsx":"text/typescript;charset=utf-8",
+        "jsx":"application/javascript;charset=utf-8",
+        "json":"application/json;charset=utf-8","xml":"application/xml;charset=utf-8",
+        "md":"text/markdown;charset=utf-8","yaml":"application/x-yaml;charset=utf-8","yml":"application/x-yaml;charset=utf-8",
+        "py":"text/plain;charset=utf-8","java":"text/plain;charset=utf-8","c":"text/plain;charset=utf-8","cpp":"text/plain;charset=utf-8",
+        "cs":"text/plain;charset=utf-8","php":"text/plain;charset=utf-8","rb":"text/plain;charset=utf-8","go":"text/plain;charset=utf-8",
+        "rs":"text/plain;charset=utf-8","kt":"text/plain;charset=utf-8","swift":"text/plain;charset=utf-8",
+        "sh":"text/plain;charset=utf-8","bat":"text/plain;charset=utf-8","ini":"text/plain;charset=utf-8","toml":"text/plain;charset=utf-8",
+        "txt":"text/plain;charset=utf-8","csv":"text/csv;charset=utf-8","pdf":"application/pdf",
+        "png":"image/png","jpg":"image/jpeg","jpeg":"image/jpeg","gif":"image/gif","webp":"image/webp","svg":"image/svg+xml",
+        "ico":"image/x-icon","bmp":"image/bmp","tif":"image/tiff","tiff":"image/tiff","avif":"image/avif",
+        "woff":"font/woff","woff2":"font/woff2","ttf":"font/ttf","otf":"font/otf","eot":"application/vnd.ms-fontobject",
+        "mp3":"audio/mpeg","wav":"audio/wav","ogg":"audio/ogg","oga":"audio/ogg",
+        "mp4":"video/mp4","webm":"video/webm","ogv":"video/ogg",
+        "zip":"application/zip","gz":"application/gzip","tar":"application/x-tar","7z":"application/x-7z-compressed"
+      };
+      return map[ext] || "application/octet-stream";
+    }
+
+    // --- ZIP helpers (unchanged) ---
+    const CRC_TABLE = (()=>{ let c, table = new Uint32Array(256);
+      for (let n=0; n<256; n++){ c = n; for (let k=0; k<8; k++){ c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1); } table[n] = c >>> 0; }
+      return table;
+    })();
+    function crc32(bytes){ let c = 0xFFFFFFFF; for (let i=0; i<bytes.length; i++){ c = CRC_TABLE[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8); } return (c ^ 0xFFFFFFFF) >>> 0; }
+    function dosTimeDate(d){
+      const year = d.getFullYear();
+      const dosDate = ((year - 1980) << 9) | ((d.getMonth()+1) << 5) | d.getDate();
+      const dosTime = (d.getHours() << 11) | (d.getMinutes() << 5) | (Math.floor(d.getSeconds()/2));
+      return {dosTime, dosDate};
+    }
+    function writeUint16LE(view, offset, value){ view.setUint16(offset, value & 0xFFFF, true); }
+    function writeUint32LE(view, offset, value){ view.setUint32(offset, value >>> 0, true); }
+
+    function zipFiles(files){
+      const localHeaders = [];
+      const chunks = [];
+      let offset = 0;
+      const now = new Date();
+      const {dosTime, dosDate} = dosTimeDate(now);
+
+      files.forEach(f => {
+        const nameBytes = toBytes(f.name);
+        const crc = crc32(f.data);
+        const size = f.data.length;
+
+        const LH_FIXED = 30;
+        const lh = new ArrayBuffer(LH_FIXED + nameBytes.length);
+        const lv = new DataView(lh);
+        writeUint32LE(lv, 0, 0x04034b50);
+        writeUint16LE(lv, 4, 20);
+        writeUint16LE(lv, 6, 0);
+        writeUint16LE(lv, 8, 0);
+        writeUint16LE(lv,10, dosTime);
+        writeUint16LE(lv,12, dosDate);
+        writeUint32LE(lv,14, crc);
+        writeUint32LE(lv,18, size);
+        writeUint32LE(lv,22, size);
+        writeUint16LE(lv,26, nameBytes.length);
+        writeUint16LE(lv,28, 0);
+        new Uint8Array(lh).set(nameBytes, LH_FIXED);
+
+        chunks.push(new Uint8Array(lh)); offset += lh.byteLength;
+        chunks.push(f.data); offset += size;
+
+        localHeaders.push({nameBytes, crc, size, offsetOfLocal: offset - size - lh.byteLength, dosTime, dosDate});
+      });
+
+      const cdStart = offset;
+
+      localHeaders.forEach(entry => {
+        const {nameBytes, crc, size, offsetOfLocal, dosTime, dosDate} = entry;
+        const CH_FIXED = 46;
+        const ch = new ArrayBuffer(CH_FIXED + nameBytes.length);
+        const cv = new DataView(ch);
+        writeUint32LE(cv, 0, 0x02014b50);
+        writeUint16LE(cv, 4, 20);
+        writeUint16LE(cv, 6, 20);
+        writeUint16LE(cv, 8, 0);
+        writeUint16LE(cv,10, 0);
+        writeUint16LE(cv,12, dosTime);
+        writeUint16LE(cv,14, dosDate);
+        writeUint32LE(cv,16, crc);
+        writeUint32LE(cv,20, size);
+        writeUint32LE(cv,24, size);
+        writeUint16LE(cv,28, nameBytes.length);
+        writeUint16LE(cv,30, 0);
+        writeUint16LE(cv,32, 0);
+        writeUint16LE(cv,34, 0);
+        writeUint16LE(cv,36, 0);
+        writeUint32LE(cv,38, 0);
+        writeUint32LE(cv,42, offsetOfLocal);
+        new Uint8Array(ch).set(nameBytes, CH_FIXED);
+
+        chunks.push(new Uint8Array(ch)); offset += ch.byteLength;
+      });
+
+      const cdEnd = offset;
+      const cdSize = cdEnd - cdStart;
+      const fileCount = localHeaders.length;
+
+      const EOCD_LEN = 22;
+      const eocd = new ArrayBuffer(EOCD_LEN);
+      const ev = new DataView(eocd);
+      writeUint32LE(ev, 0, 0x06054b50);
+      writeUint16LE(ev, 4, 0);
+      writeUint16LE(ev, 6, 0);
+      writeUint16LE(ev, 8, fileCount);
+      writeUint16LE(ev,10, fileCount);
+      writeUint32LE(ev,12, cdSize);
+      writeUint32LE(ev,16, cdStart);
+      writeUint16LE(ev,20, 0);
+      chunks.push(new Uint8Array(eocd));
+
+      let total = 0;
+      chunks.forEach(c => total += c.length);
+      const out = new Uint8Array(total);
+      let pos = 0;
+      chunks.forEach(c => { out.set(c, pos); pos += c.length; });
+      return new Blob([out], {type: "application/zip"});
+    }
+    // ----------------------------------------------------------
+
+    // --- App State ---
+    let counter = 0;
+    const $ = sel => document.querySelector(sel);
+
+    const GROUPS = {
+      "Web": ["html","css","js","jsx","ts","tsx"],
+      "Config / Docs": ["json","yaml","yml","md","toml","ini"],
+      "Programming Languages": ["py","java","c","cpp","cs","php","rb","go","rs","kt","swift","sh","bat"]
+    };
+
+    function buildSelect(currentFilename) {
+      const sel = document.createElement("select");
+      sel.setAttribute("aria-label", "Choose extension");
+      const none = document.createElement("option"); none.value = ""; none.textContent = "(none)";
+      sel.appendChild(none);
+      for (const [label, items] of Object.entries(GROUPS)) {
+        const og = document.createElement("optgroup"); og.label = label;
+        items.forEach(ext => { const opt = document.createElement("option"); opt.value = ext; opt.textContent = "." + ext; og.appendChild(opt); });
+        sel.appendChild(og);
+      }
+      const match = (currentFilename || "").match(/\.([^.]+)$/);
+      const ext = match ? match[1].toLowerCase() : "";
+      sel.value = ext;
+      return sel;
+    }
+
+    function sanitizeName(filename) { return (filename || "file.txt").replace(/[\\/:*?"<>|]/g, "_"); }
+
+    // ---- Single-file HTML helpers (text vs render) ----
+    function encodeHTML(s){
+      return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");
+    }
+    function toHtmlFilename(name){
+      const safe = sanitizeName(name);
+      const dot = safe.lastIndexOf(".");
+      const base = dot > 0 ? safe.slice(0, dot) : safe;
+      return base + ".html";
+    }
+    function buildSingleFileHtml_Text(title, plainText){
+      const __escaped = encodeHTML(plainText);
+      const __title = encodeHTML(title || "Document");
+      return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${__title}</title>
+  <style>
+    :root{--ink:#111827;--bg:#ffffff;--muted:#6b7280}
+    body{margin:2rem;font:16px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:var(--ink);background:var(--bg)}
+    h1{margin:0 0 .75rem 0;font-size:1.25rem}
+    pre{white-space:pre-wrap;word-wrap:break-word;border:1px solid #e5e7eb;border-radius:10px;padding:12px;background:#f9fafb}
+    .hint{color:var(--muted);font-size:.9rem;margin-bottom:1rem}
+  </style>
+</head>
+<body>
+  <h1>${__title}</h1>
+  <p class="hint">Saved with Tiny Code File Maker — Single-file HTML export (Text view).</p>
+  <pre>${__escaped}</pre>
+</body>
+</html>`;
+    }
+    function buildSingleFileHtml_Render(title, rawHtml){
+      const __title = encodeHTML(title || "Document");
+      return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${__title}</title>
+</head>
+<body>
+  <!-- Rendered output below -->
+  ${rawHtml}
+</body>
+</html>`;
+    }
+    function downloadSingleHTML(filename, text, render=false){
+      const outName = toHtmlFilename(filename);
+      const html = render ? buildSingleFileHtml_Render(filename, text)
+                          : buildSingleFileHtml_Text(filename, text);
+      const blob = new Blob([html], {type: "text/html;charset=utf-8"});
+      saveAs(blob, outName);
+    }
+
+    function addFile(filename = `file${++counter}.txt`, content = "") {
+      const wrap = document.createElement("div"); wrap.className = "file-block";
+      const row = document.createElement("div"); row.className = "row";
+
+      const name = document.createElement("input"); name.type = "text"; name.value = filename; name.setAttribute("aria-label", "Filename");
+      const ext = buildSelect(filename);
+      ext.onchange = () => { const base = name.value.replace(/\.[^.]+$/, ""); name.value = ext.value ? base + "." + ext.value : base; };
+
+      const dlOne = document.createElement("button"); dlOne.className = "secondary"; dlOne.type = "button"; dlOne.textContent = "💾 Download File";
+      dlOne.onclick = () => downloadSingle(name.value, area.value);
+
+      // Toggle: Render HTML
+      const renderToggle = document.createElement("label");
+      renderToggle.className = "toggle";
+      const cb = document.createElement("input"); cb.type = "checkbox"; cb.title = "Render HTML instead of showing as text";
+      const span = document.createElement("span"); span.textContent = "Render HTML";
+      renderToggle.append(cb, span);
+
+      const dlHtml = document.createElement("button"); dlHtml.className = "secondary"; dlHtml.type = "button"; dlHtml.textContent = "🧾 Single-file HTML";
+      dlHtml.title = "Export as a standalone .html file (text view or rendered, based on toggle)";
+      dlHtml.onclick = () => downloadSingleHTML(name.value, area.value, cb.checked);
+
+      const remove = document.createElement("button"); remove.className = "danger"; remove.type = "button"; remove.textContent = "❌ Remove";
+      remove.onclick = () => wrap.remove();
+
+      row.append(name, ext, dlOne, dlHtml, renderToggle, remove);
+
+      const area = document.createElement("textarea"); area.rows = 10; area.placeholder = "Write your code here..."; area.value = content;
+
+      wrap.append(row, area);
+      document.querySelector("#files").appendChild(wrap);
+    }
+
+    function downloadSingle(filename, text) {
+      const safeName = sanitizeName(filename);
+      const mime = mimeFromExt(safeName);
+      const blob = new Blob([text], { type: mime });
+      saveAs(blob, safeName);
+    }
+
+    function gatherFiles(){
+      const entries = document.querySelectorAll("#files .file-block");
+      const used = new Set();
+      const out = [];
+      entries.forEach(div => {
+        const nameInput = div.querySelector('input[type="text"]');
+        let name = (nameInput && nameInput.value.trim()) || "file.txt";
+        name = sanitizeName(name);
+        let finalName = name, i = 1;
+        while (used.has(finalName)) {
+          const dot = name.lastIndexOf(".");
+          const base = dot > 0 ? name.slice(0, dot) : name;
+          const ext = dot > 0 ? name.slice(dot) : "";
+          finalName = `${base} (${i++})${ext}`;
+        }
+        used.add(finalName);
+        const text = (div.querySelector("textarea") || { value: "" }).value;
+        out.push({ name: finalName, data: toBytes(text), mime: mimeFromExt(finalName) });
+      });
+      return out;
+    }
+
+    function downloadZip(){
+      const files = gatherFiles();
+      if (!files.length){ alert("Add or upload at least one file!"); return; }
+      const blob = zipFiles(files);
+      saveAs(blob, "my_files.zip");
+    }
+
+    // ---------- GitHub Export (repo root) ----------
+    function defaultGitignore(){ return `node_modules/
+.pnp/
+.pnp.js
+build/
+dist/
+.DS_Store
+.env*
+*.log
+coverage/
+.vscode/
+.idea/
+`; }
+    function defaultEditorconfig(){ return `root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+indent_style = space
+indent_size = 2
+`; }
+    function defaultGitattributes(){ return `* text=auto eol=lf
+`; }
+    function mitLicense(name, year){ return `MIT License
+
+Copyright (c) ${year} ${name}
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+`; }
+    function readmeMd(repo, description){ return `# ${repo}
+
+${description || "Project scaffold created with Tiny Code File Maker."}
+`; }
+
+    function exportGithub(){
+      const repo = (prompt("Repository name?", "my-project") || "my-project").trim();
+      const owner = (prompt("Owner/Author for LICENSE (name or org)?", "Your Name") || "Your Name").trim();
+      const desc = prompt("Short description for README.md (optional):", "") || "";
+      const year = new Date().getFullYear();
+
+      const baseFiles = gatherFiles();
+      if (!baseFiles.length){ alert("Add or upload at least one file before exporting."); return; }
+
+      const projectFiles = baseFiles.map(f => ({ name: `${repo}/${f.name}`, data: f.data }));
+
+      const extras = [
+        { name: `${repo}/README.md`, data: toBytes(readmeMd(repo, desc)) },
+        { name: `${repo}/.gitignore`, data: toBytes(defaultGitignore()) },
+        { name: `${repo}/.editorconfig`, data: toBytes(defaultEditorconfig()) },
+        { name: `${repo}/.gitattributes`, data: toBytes(defaultGitattributes()) },
+        { name: `${repo}/LICENSE`, data: toBytes(mitLicense(owner, year)) },
+      ];
+
+      const blob = zipFiles([...projectFiles, ...extras]);
+      saveAs(blob, `${repo}.zip`);
+    }
+
+    // ---------- Web App Export (public/src) ----------
+    function inferExt(name){ const m = name.toLowerCase().match(/\.([a-z0-9]+)$/); return m ? m[1] : ""; }
+    function buildIndexHtml(title){
+      return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${title || "App"}</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div id="app"></div>
+  <script type="module" src="../src/main.js"><\/script>
+</body>
+</html>`;
+    }
+    function defaultCss(){ return `:root{--ink:#111827;--bg:#ffffff;font:16px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;}
+body{margin:2rem;color:var(--ink);background:var(--bg);}
+#app{max-width:900px;margin-inline:auto}
+`; }
+    function defaultMainJs(){ return `const app = document.getElementById('app');
+app.innerHTML = \`
+  <h1>Welcome 👋</h1>
+  <p>Edit <code>src/main.js</code> and <code>public/style.css</code>. Reload to see changes.</p>
+\`;`; }
+    function exportWebApp(){
+      const repo = (prompt("Repository name for web app?", "my-web-app") || "my-web-app").trim();
+      const owner = (prompt("Owner/Author for LICENSE (name or org)?", "Your Name") || "Your Name").trim();
+      const desc = prompt("Short description for README.md (optional):", "") || "";
+      const year = new Date().getFullYear();
+
+      const inputFiles = gatherFiles();
+      if (!inputFiles.length){ alert("Add or upload at least one file before exporting."); return; }
+
+      const htmls = [], css = [], js = [], assets = [], other = [];
+      inputFiles.forEach(f => {
+        const ext = inferExt(f.name);
+        if (ext === "html" || ext === "htm") htmls.push(f);
+        else if (ext === "css") css.push(f);
+        else if (["js","mjs","cjs","ts","tsx","jsx"].includes(ext)) js.push(f);
+        else if (["png","jpg","jpeg","gif","svg","webp","ico","bmp","tif","tiff","avif"].includes(ext)) assets.push(f);
+        else other.push(f);
+      });
+
+      const files = [];
+      files.push({ name: `${repo}/README.md`, data: toBytes(readmeMd(repo, desc)) });
+      files.push({ name: `${repo}/.gitignore`, data: toBytes(defaultGitignore()) });
+      files.push({ name: `${repo}/.editorconfig`, data: toBytes(defaultEditorconfig()) });
+      files.push({ name: `${repo}/.gitattributes`, data: toBytes(defaultGitattributes()) });
+      files.push({ name: `${repo}/LICENSE`, data: toBytes(mitLicense(owner, year)) });
+
+      if (htmls.length){
+        files.push({ name: `${repo}/public/index.html`, data: htmls[0].data });
+        htmls.slice(1).forEach((f,i) => files.push({ name: `${repo}/public/page-${i+1}.html`, data: f.data }));
+      } else {
+        files.push({ name: `${repo}/public/index.html`, data: toBytes(buildIndexHtml(repo)) });
+      }
+
+      if (css.length){
+        const merged = css.map(f => decoder.decode(f.data)).join("\n\n/* --- */\n\n");
+        files.push({ name: `${repo}/public/style.css`, data: toBytes(merged) });
+      } else {
+        files.push({ name: `${repo}/public/style.css`, data: toBytes(defaultCss()) });
+      }
+
+      if (js.length){
+        const mergedJs = js.map(f => decoder.decode(f.data)).join("\n\n// ---\n\n");
+        files.push({ name: `${repo}/src/main.js`, data: toBytes(mergedJs) });
+      } else {
+        files.push({ name: `${repo}/src/main.js`, data: toBytes(defaultMainJs()) });
+      }
+
+      assets.forEach(f => files.push({ name: `${repo}/public/assets/${f.name}`, data: f.data }));
+      other.forEach(f => files.push({ name: `${repo}/${f.name}`, data: f.data }));
+
+      const blob = zipFiles(files);
+      saveAs(blob, `${repo}.zip`);
+    }
+    // ----------------------------------
+
+    function processFiles(fileList) {
+      if (!fileList || !fileList.length) return;
+      [...fileList].forEach(file => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          let content = reader.result;
+          if (typeof content === 'string' && /\x00/.test(content)) {
+            content = "// (This file might be binary; showing raw text)\n" + content;
+          }
+          addFile(file.name, content);
+        };
+        reader.onerror = () => {
+          addFile(file.name || `upload${++counter}`, `// Error reading file: ${reader.error && reader.error.message ? reader.error.message : 'Unknown error'}`);
+        };
+        reader.readAsText(file);
+      });
+    }
+
+    document.addEventListener("DOMContentLoaded", () => {
+      const t = document.createElement('div'); t.className = 'toast'; t.textContent = 'Ready — JS loaded';
+      document.body.appendChild(t); setTimeout(()=>t.remove(), 1500);
+
+      addFile();
+
+      document.querySelector("#add-file-btn").addEventListener("click", () => addFile());
+
+      const fileInput = document.querySelector("#file-input");
+      document.querySelector("#upload-file-btn").addEventListener("click", () => fileInput.click());
+      fileInput.addEventListener("change", (e) => { processFiles(e.target.files); e.target.value = ""; });
+
+      document.querySelector("#clear-all-btn").addEventListener("click", () => {
+        if (confirm("Remove all files from the page?")) {
+          document.querySelector("#files").innerHTML = "";
+          counter = 0;
+        }
+      });
+
+      document.querySelector("#download-zip-btn").addEventListener("click", downloadZip);
+      document.querySelector("#export-github-btn").addEventListener("click", exportGithub);
+      document.querySelector("#export-webapp-btn").addEventListener("click", exportWebApp);
+
+      document.body.addEventListener("dragover", evt => { evt.preventDefault(); });
+      document.body.addEventListener("drop", evt => { evt.preventDefault(); if (evt.dataTransfer && evt.dataTransfer.files) { processFiles(evt.dataTransfer.files); } });
+    });
+  </script>
+</body>
+</html>
